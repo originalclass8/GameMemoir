@@ -1,0 +1,39 @@
+{
+  "name": "game-memoir",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node scripts/build.mjs && node server.mjs",
+    "open": "node scripts/build.mjs && node server.mjs --open",
+    "build": "node scripts/build.mjs",
+    "index": "node scripts/index.mjs",
+    "check": "tsc --noEmit && node scripts/index.mjs --check && node scripts/links.mjs && node --test tests/*.test.mjs",
+    "test:browser": "node tests/browser.mjs"
+  },
+  "dependencies": {
+    "@tiptap/extension-image": "3.35.3",
+    "@tiptap/extension-placeholder": "3.35.3",
+    "@tiptap/extension-table": "3.35.3",
+    "@tiptap/extension-task-item": "3.35.3",
+    "@tiptap/extension-task-list": "3.35.3",
+    "@tiptap/markdown": "3.35.3",
+    "@tiptap/react": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
+    "dompurify": "3.5.2",
+    "lucide-react": "1.96.0",
+    "marked": "18.4.5",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2"
+  }
+}
