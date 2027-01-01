@@ -1,5 +1,6 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { readGame, summarize } from '../game.mjs'
 
 export type Category = 'games' | 'topics' | 'notes'
 export type RecordDoc = { id: string; kind: Category; title: string; rev: string; text: string }
@@ -82,7 +83,9 @@ export function metaOf(text: string) {
 
 // Markdown 是唯一正文。这里只解析展示需要的章节、链接和图片，渲染结果不写入仓库。
 export function analyze(doc: RecordDoc) {
-  const parts = DOMPurify.sanitize(marked.parse(doc.text, { async: false }), {
+  const { body, ...profile } = readGame(doc.kind === 'games' ? doc.text : '')
+  const text = doc.kind === 'games' ? body : doc.text
+  const parts = DOMPurify.sanitize(marked.parse(text, { async: false }), {
     RETURN_DOM_FRAGMENT: true,
     ALLOWED_TAGS: [
       'h1',
@@ -123,11 +126,12 @@ export function analyze(doc: RecordDoc) {
   const div = document.implementation.createHTMLDocument('').createElement('div')
   if (parts) div.append(parts)
   if (div.firstElementChild?.matches('h1')) div.firstElementChild.remove()
-  const tags = metaOf(doc.text)
+  const tags = metaOf(text)
   if (tags.length && div.firstElementChild?.matches('p:has(>em:only-child)'))
     div.firstElementChild.remove()
   const sections: string[] = [],
     links: string[] = [],
+    insights: string[] = [],
     pictures: Picture[] = []
   let cover: Picture | undefined
   for (const input of div.querySelectorAll('input')) {
@@ -137,6 +141,13 @@ export function analyze(doc: RecordDoc) {
   for (const [i, h] of [...div.querySelectorAll('h2')].entries()) {
     h.id = 'section-' + i
     sections.push(h.innerText || h.textContent || '')
+    // 复用老文章已有的分析段落，正文仍是唯一的笔记来源。
+    if (/^(开发参考|开发笔记|玩法观察|核心玩法|核心循环|玩家循环|设计亮点|设计问题|给游戏开发的启发|可试的想法)/.test(sections[i])) {
+      for (let el = h.nextElementSibling; el && el.tagName !== 'H2'; el = el.nextElementSibling) {
+        const rows = el.matches('ul,ol') ? Array.from(el.children) : [el]
+        for (const row of rows) if (row.textContent?.trim()) insights.push(row.textContent.trim())
+      }
+    }
   }
   for (const link of div.querySelectorAll('a')) {
     const href = link.getAttribute('href') || ''
@@ -185,6 +196,9 @@ export function analyze(doc: RecordDoc) {
       img.setAttribute('role', 'button')
     }
   }
-  return { tags, cover, pictures, links, sections, html: div.innerHTML, plain: div.textContent || '' }
+  return {
+    tags, cover, pictures, links, sections, html: div.innerHTML, plain: div.textContent || '',
+    profile, insights, rating: summarize(profile.scores),
+  }
 }
 export type Entry = RecordDoc & ReturnType<typeof analyze>

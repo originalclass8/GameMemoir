@@ -11,24 +11,67 @@ import {
   Gamepad2,
   Lightbulb,
   PenLine,
+  Star,
+  Tags,
 } from 'lucide-react'
 import { type Entry, type Picture, group, route } from './content'
+import { catalogRoute, categoryOf } from './Catalog'
+import { dimensions } from '../game.mjs'
+
+function GameSummary({ entry, rate }: { entry: Entry; rate: () => void }) {
+  const { profile, rating } = entry
+  return (
+    <>
+      <div className="game-links detail-links">
+        <a className="category-link" href={route(catalogRoute('category', categoryOf(entry)))}>
+          <Tags size={14} />{categoryOf(entry)}
+        </a>
+        {profile.gameplay.map((tag) => (
+          <a key={tag} href={route(catalogRoute('tag', tag))}>{tag}</a>
+        ))}
+      </div>
+      {profile.issue && <p role="alert" className="notice">{profile.issue} 请在 Markdown 模式检查原文。</p>}
+      <div className="score-line">
+        <span className="average"><Star size={16} />综合分
+          <b>{rating.mean === null ? '未评分' : rating.mean.toFixed(1)}</b>
+          {rating.count > 0 && <span>已评 {rating.count}/{dimensions.length}</span>}
+        </span>
+        <button className="quiet" onClick={rate}><PenLine size={14} />分类与评分</button>
+      </div>
+      {!!rating.count && (
+        <div className="score-list">
+          {dimensions.map(([name]) => (
+            <span key={name}>{name} <b>{profile.scores[name] ?? '—'}</b></span>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
 
 export function Reader({
   entry,
   docs,
   zoom,
   edit,
+  rate,
+  insight,
 }: {
   entry: Entry
   docs: Entry[]
   zoom: (pic: Picture) => void
   edit: () => void
+  rate: () => void
+  insight: () => void
 }) {
   const { title, cover, sections, tags, html } = entry
   const [active, setActive] = useState(-1)
   const [bad, setBad] = useState(false)
   const backlinks = docs.filter((d) => d.id !== entry.id && d.links.includes(entry.id))
+  const game = entry.kind === 'games'
+  const related = game ? docs.filter((d) => d.kind === 'games' && d.id !== entry.id)
+    .map((d) => ({ doc: d, shared: d.profile.gameplay.filter((t) => entry.profile.gameplay.includes(t)) }))
+    .filter((d) => d.shared.length).sort((a, b) => b.shared.length - a.shared.length).slice(0, 3) : []
   useEffect(() => {
     const nodes = sections.map((_, i) => document.getElementById('section-' + i))
     const update = () => {
@@ -72,6 +115,7 @@ export function Reader({
               ))}
             </div>
           )}
+          {game && <GameSummary entry={entry} rate={rate} />}
         </div>
         {cover && (
           <button className="small-img" onClick={() => zoom(cover)}>
@@ -101,6 +145,22 @@ export function Reader({
               开始写
             </button>
           </div>
+        )}
+        {game && (
+          <div className="insight-entry">
+            <button className="outline" onClick={insight}><Lightbulb size={16} />记开发笔记</button>
+            <a href={route('reference')}>浏览开发参考<ArrowUpRight size={14} /></a>
+          </div>
+        )}
+        {related.length > 0 && (
+          <section className="related">
+            <h2>相似玩法</h2>
+            {related.map(({ doc, shared }) => (
+              <a key={doc.id} href={route(doc.id)}>
+                <span>{doc.title}</span><small>{shared.join(' · ')}</small><ArrowUpRight size={14} />
+              </a>
+            ))}
+          </section>
         )}
         <div className="end">
           <span>{entry.id}</span>
@@ -213,8 +273,13 @@ export function Collection({
                     )}
                     <div>
                       <strong>{d.title}</strong>
-                      <p>{d.tags.join(' · ') || d.plain.trim().slice(0, 70) || '暂时空白'}</p>
+                      <p>{(d.kind === 'games'
+                        ? [categoryOf(d), ...d.profile.gameplay, ...d.tags] : d.tags).join(' · ') ||
+                        d.plain.trim().slice(0, 70) || '暂时空白'}</p>
                     </div>
+                    {d.rating.mean !== null && <span className="average">
+                      <Star size={14} />{d.rating.mean.toFixed(1)}
+                    </span>}
                     <ArrowRight size={18} />
                   </a>
                 ))}

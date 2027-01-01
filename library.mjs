@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { join, dirname, posix } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { categories, unfiled, readGame, summarize, dimensions } from './game.mjs'
 
 export const kinds = { games: '游戏条目', topics: '设计专题', notes: '随手记' }
 const digest = (data) => createHash('sha256').update(data).digest('hex')
@@ -120,7 +121,7 @@ export function openLibrary(root) {
     return docs.sort((a, b) => byName.compare(a.title, b.title) || a.id.localeCompare(b.id))
   }
 
-  // 根目录只派生链接。保留占位注释之外的手写内容，不存储第二份正文。
+  // 根目录只派生分类索引和计算结果。保留占位注释之外的手写内容，不存储第二份正文。
   function updateIndex(docs = scan(), check = false) {
     const path = join(root, 'README.md')
     const index = readText(path)
@@ -130,17 +131,26 @@ export function openLibrary(root) {
       j = index.indexOf(end)
     if (i < 0 || j < i || lstatSync(path).isSymbolicLink()) fail(409, 'README 目录标记缺失，请检查文件')
     const sections = [start]
-    for (const kind of ['games', 'topics']) {
-      const rows = docs
-        .filter((d) => d.kind === kind)
-        .map((d) => '- [' + label(d.title) + '](' + href(d.id) + ')')
-      if (rows.length) sections.push('## ' + kinds[kind] + '\n\n' + rows.join('\n'))
+    const link = (d) => '- [' + label(d.title) + '](' + href(d.id) + ')'
+    const games = docs.filter((d) => d.kind === 'games')
+      .map((doc) => ({ doc, info: readGame(doc.text) }))
+    if (games.length) sections.push('## 游戏条目')
+    for (const category of [...categories, unfiled]) {
+      const rows = games.filter(({ info }) => (info.category || unfiled) === category)
+      if (!rows.length) continue
+      sections.push('### ' + category + '（' + rows.length + '）\n\n' + rows.map(({ doc, info }) => {
+        const { mean, count } = summarize(info.scores)
+        const rating = mean === null ? '' : ' · 综合 ' + mean.toFixed(1) + '（已评 ' + count + '/' + dimensions.length + '）'
+        return link(doc) + rating
+      }).join('\n'))
     }
+    const topics = docs.filter((d) => d.kind === 'topics')
+    if (topics.length) sections.push('## ' + kinds.topics + '\n\n' + topics.map(link).join('\n'))
     const extra = docs.filter((d) => d.kind === 'notes' && d.id !== 'notes/inbox.md')
     if (extra.length)
       sections.push(
         '## 其他笔记\n\n' +
-          extra.map((d) => '- [' + label(d.title) + '](' + href(d.id) + ')').join('\n'),
+          extra.map(link).join('\n'),
       )
     const next = index.slice(0, i) + sections.join('\n\n') + '\n\n' + index.slice(j)
     if (index !== next && !check) atomicWrite(path, next)
@@ -154,6 +164,10 @@ export function openLibrary(root) {
     )
     const current = document(id)
     if (rev !== current.rev) fail(409, '文件已被其他编辑器改动。你的草稿还在，请先对照磁盘版本。')
+    if (current.kind === 'games') {
+      const { issue } = readGame(text.replace(/\r\n/g, '\n'))
+      ensure(!issue, issue)
+    }
     const file = safePath(root, id)
     ensure(Array.isArray(images), '图片列表无效')
     const queue = images.map(({ name, data }) => {
@@ -195,9 +209,25 @@ export function openLibrary(root) {
     return document(id)
   }
 
-  function append({ id, note }) {
+  function append({ id, note, reference = false }) {
     ensure(typeof note === 'string' && note.trim() && note.length < 50000, '请写下要记住的内容')
     const doc = document(id)
+    // 开发观察直接追加到原文章节，下一次可用普通编辑器继续改，不另建一份笔记。
+    if (reference) {
+      ensure(doc.kind === 'games', '请选择一篇游戏条目')
+      const title = '## 开发参考'
+      const lines = doc.text.trimEnd().split('\n')
+      let start = lines.findIndex((line) => line.trimEnd() === title)
+      if (start < 0) {
+        lines.push('', title)
+        start = lines.length - 1
+      }
+      let end = start + 1
+      while (end < lines.length && !/^#{1,2} /.test(lines[end])) end++
+      const before = lines.slice(0, end).join('\n').trimEnd()
+      const after = lines.slice(end).join('\n')
+      return save({ ...doc, text: before + '\n\n' + note.trim() + (after ? '\n\n' + after : '') + '\n' })
+    }
     const when = new Date().toLocaleDateString('sv-SE')
     const title = '## 随手记'
     const lines = doc.text.trimEnd().split('\n')

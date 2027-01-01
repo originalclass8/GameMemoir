@@ -37,11 +37,13 @@ import {
 } from './content'
 import { Reader, Collection } from './Reader'
 import { Writer } from './Editor'
+import { Catalog, CategoryTree } from './Catalog'
 import './style.css'
+import './games.css'
 
-type Popup = 'new' | 'capture' | 'search' | 'zoom' | 'help'
+type Popup = 'new' | 'capture' | 'search' | 'zoom' | 'help' | 'insight'
 const inbox = 'notes/inbox.md'
-const pages: Record<string, string> = { all: '全部条目', gallery: '图片集', ...group }
+const pages: Record<string, string> = { all: '全部条目', gallery: '图片集', ...group, games: '游戏目录', reference: '开发参考' }
 
 function Modal({
   title,
@@ -262,11 +264,64 @@ function Compose({
   )
 }
 
+const questions = [
+  ['核心循环', '玩家反复做什么？结果怎样引出下一次选择？'],
+  ['设计亮点', '哪一个操作或反馈让你眼前一亮？'],
+  ['设计问题', '哪个瞬间让人犹豫、误解或失去兴趣？'],
+  ['原因猜想', '哪条规则、限制或信息可能造成了这种感受？'],
+  ['可借鉴的做法', '换成自己的游戏，保留什么、改掉什么？'],
+  ['适用场景', '适合哪种玩家、阶段或玩法？什么时候会失效？'],
+  ['可试的实验', '用最小原型改变哪一个条件，观察什么行为？'],
+]
+
+function Insight({ entry, submit, close }: { entry: Entry; submit: (r: Reply) => void; close: () => void }) {
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const note = questions.flatMap(([name]) => {
+    const value = values[name]?.trim()
+    return value ? ['- **' + name + '**　' + value.replace(/\n/g, '\n  ')] : []
+  }).join('\n')
+  function cancel() {
+    if (!busy && (!note || confirm('放弃这次未保存的观察？'))) close()
+  }
+  async function add() {
+    if (!note || busy) return
+    setBusy(true)
+    try {
+      submit(await request('append', { id: entry.id, reference: true, note }))
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="记开发笔记" close={cancel}>
+      <p className="insight-intro">《{entry.title}》 · 只写想起的部分，留空的项不会写入。</p>
+      <form className="insight-form" onSubmit={(e) => { e.preventDefault(); void add() }}>
+        {questions.map(([name, prompt]) => (
+          <label key={name}>{name}
+            <textarea className="field" rows={2} placeholder={prompt} value={values[name] || ''}
+              disabled={busy} onChange={(e) => setValues({ ...values, [name]: e.target.value })} />
+          </label>
+        ))}
+        {error && <p role="alert" className="notice">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" className="quiet" disabled={busy} onClick={cancel}>取消</button>
+          <button type="submit" className="primary" disabled={!note || busy}>保存到正文</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 function App() {
   const [docs, setDocs] = useState<Entry[]>([])
   const [status, setStatus] = useState('正在读取本地文件…')
   const [page, setPage] = useState(readRoute)
   const [draft, setDraft] = useState<RecordDoc>()
+  const [profile, setProfile] = useState(false)
+  const catalogScroll = useRef(0)
   const [dirty, setDirty] = useState(false)
   const [popup, setPopup] = useState<Popup>()
   const [kind, setKind] = useState('games')
@@ -277,7 +332,10 @@ function App() {
   const [mobile, setMobile] = useState(false)
   const signature = useRef('')
   const loading = useRef(0)
-  const actual = page || docs.find((d) => d.kind === 'games')?.id || 'all'
+  const actual = page || 'games'
+  const [view, query] = actual.split('?')
+  const filters = new URLSearchParams(query)
+  const catalog = view === 'games' || view === 'reference'
   const doc = docs.find((d) => d.id === actual)
   const pictures = docs.flatMap((d) => d.pictures)
   const currentPic = pictures.findIndex(
@@ -303,6 +361,19 @@ function App() {
       if (seq === loading.current) setStatus('连不上本地资料库，请重新启动「打开回忆录.cmd」。')
     }
   }
+  function filterCatalog(id: string, replace = false) {
+    if (id === actual) return
+    if (replace) history.replaceState(null, '', route(id))
+    else history.pushState(null, '', route(id))
+    setPage(id)
+    if (!replace) window.scrollTo(0, 0)
+  }
+  function edit(entry: Entry, showProfile = false) {
+    catalogScroll.current = window.scrollY
+    setProfile(showProfile)
+    setDraft(entry)
+    window.scrollTo(0, 0)
+  }
   function open(id: string, editing = false) {
     if (dirty && !editing && !confirm('离开后将丢弃未保存的编辑，确定离开？')) return
     if (!editing) {
@@ -321,6 +392,7 @@ function App() {
     setPopup(undefined)
     if (!result) {
       setDraft(undefined)
+      if (catalog) requestAnimationFrame(() => window.scrollTo(0, catalogScroll.current))
       void refresh()
       return
     }
@@ -334,8 +406,12 @@ function App() {
             : '已保存到本地 Markdown'),
     )
     if (mode === 'new') {
+      setProfile(false)
       setDraft(result.docs.find((d) => d.id === result.id))
       open(result.id, true)
+    } else if (mode === 'save' && catalog && draft) {
+      setDraft(undefined)
+      requestAnimationFrame(() => window.scrollTo(0, catalogScroll.current))
     } else {
       setDraft(undefined)
       history.replaceState(null, '', route(result.id))
@@ -404,7 +480,7 @@ function App() {
       window.removeEventListener('beforeunload', beforeLeave)
     }
   })
-  const title = draft?.title || doc?.title || pages[actual] || '未找到条目'
+  const title = draft?.title || doc?.title || pages[view] || '未找到条目'
   useEffect(() => {
     document.title = title + ' · 游戏回忆录'
   }, [title])
@@ -417,7 +493,7 @@ function App() {
     <div className={'shell' + (collapsed ? ' collapsed' : '') + (mobile ? ' mobile' : '')}>
       {mobile && <button className="scrim" aria-label="收起导航" onClick={() => setMobile(false)} />}
       <aside className="sidebar">
-        <button className="brand" onClick={() => open('all')}>
+        <button className="brand" onClick={() => open('games')}>
           <img src="/logo.svg" alt="" />
           游戏回忆录
         </button>
@@ -433,6 +509,12 @@ function App() {
           搜索条目<kbd>Ctrl K</kbd>
         </button>
         <nav className="main-nav" aria-label="浏览资料库">
+          <button className={view === 'games' ? 'chosen' : ''} onClick={() => open('games')}>
+            <Gamepad2 />游戏目录
+          </button>
+          <button className={view === 'reference' ? 'chosen' : ''} onClick={() => open('reference')}>
+            <Lightbulb />开发参考
+          </button>
           <button className={actual === 'all' ? 'chosen' : ''} onClick={() => open('all')}>
             <LibraryBig />
             全部条目
@@ -459,7 +541,7 @@ function App() {
                     onClick={() => setFold(closed ? fold.filter((t) => t !== k) : [...fold, k])}
                   >
                     {closed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                    {k === 'notes' ? '其他笔记' : group[k]}
+                    {k === 'notes' ? '其他笔记' : k === 'games' ? '游戏分类' : group[k]}
                   </button>
                   {k !== 'notes' && (
                     <button
@@ -472,18 +554,20 @@ function App() {
                     </button>
                   )}
                 </div>
-                {!closed &&
-                  rows.map((d) => (
+                {!closed && (k === 'games' ? (
+                  <CategoryTree games={rows} current={doc} open={open}
+                    page={view === 'reference' ? view : 'games'} active={filters.get('category') || ''} />
+                ) : rows.map((d) => (
                     <button
                       key={d.id}
                       onClick={() => open(d.id)}
                       className={'leaf' + (actual === d.id ? ' chosen' : '')}
                       title={d.title}
                     >
-                      {k === 'games' ? <Gamepad2 /> : k === 'topics' ? <Lightbulb /> : <FileText />}
+                      {k === 'topics' ? <Lightbulb /> : <FileText />}
                       <span>{d.title}</span>
                     </button>
-                  ))}
+                  )))}
               </section>
             )
           })}
@@ -505,7 +589,7 @@ function App() {
       </aside>
       <main>
         {draft ? (
-          <Writer doc={draft} docs={docs} done={apply} dirty={setDirty} />
+          <Writer doc={draft} docs={docs} done={apply} dirty={setDirty} showProfile={profile} />
         ) : (
           <>
             <header className="top">
@@ -537,10 +621,7 @@ function App() {
                 {doc ? (
                   <button
                     className="outline"
-                    onClick={() => {
-                      setDraft(doc)
-                      window.scrollTo(0, 0)
-                    }}
+                    onClick={() => edit(doc)}
                   >
                     <SquarePen size={15} />
                     编辑
@@ -563,10 +644,14 @@ function App() {
               </p>
             )}
             {doc ? (
-              <Reader key={actual} entry={doc} docs={docs} zoom={zoom} edit={() => setDraft(doc)} />
+              <Reader key={actual} entry={doc} docs={docs} zoom={zoom} edit={() => edit(doc)}
+                rate={() => edit(doc, true)} insight={() => setPopup('insight')} />
             ) : (
               !status &&
-              (Object.hasOwn(pages, actual) ? (
+              (catalog ? (
+                <Catalog docs={docs} page={view} filters={filters} update={filterCatalog}
+                  rate={(entry) => edit(entry, true)} />
+              ) : Object.hasOwn(pages, actual) ? (
                 <Collection
                   docs={docs}
                   kind={actual}
@@ -589,6 +674,9 @@ function App() {
         <Modal title="搜索资料库" close={close}>
           <SearchBox docs={docs} go={open} />
         </Modal>
+      )}
+      {popup === 'insight' && doc?.kind === 'games' && (
+        <Insight entry={doc} close={close} submit={apply} />
       )}
       {(popup === 'new' || popup === 'capture') && (
         <Compose
@@ -626,6 +714,10 @@ function App() {
       {popup === 'help' && (
         <Modal title="使用说明" close={close}>
           <div className="guide">
+            <h3>按玩法找游戏</h3>
+            <p>在游戏目录里选分类、玩法和评分状态。点游戏旁的星号或条目里的「分类与评分」，可以修改标签和分项。只有已评项参与平均。</p>
+            <h3>给下次开发留个线索</h3>
+            <p>游戏正文后点「记开发笔记」，只写一条也可以。打开「开发参考」可对照相同玩法的游戏，按开发启发排序。</p>
             <h3>随口说，随手记</h3>
             <p>
               在这个项目里告诉 SkyDive

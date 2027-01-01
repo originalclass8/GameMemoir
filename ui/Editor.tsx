@@ -24,11 +24,14 @@ import {
   Unlink2,
   type LucideIcon,
 } from 'lucide-react'
-import { media, relative, request, RequestError, type RecordDoc, type Reply } from './content'
+import { media, relative, request, RequestError, type Entry, type RecordDoc, type Reply } from './content'
+import { parseTags, readGame, validTag, writeGame } from '../game.mjs'
+import { fieldsOf, GameForm } from './GameFields'
 
 type Props = {
   doc: RecordDoc
-  docs: RecordDoc[]
+  docs: Entry[]
+  showProfile?: boolean
   done: (result?: Reply) => void
   dirty: (value: boolean) => void
 }
@@ -51,9 +54,25 @@ function encodeFile(upload: Pending): Promise<{ name: string; data: string }> {
 const specialSyntax = (text: string) =>
   /^(---\s*$|<(?!!--)|<!--|\[[^\]]+\]: )|!\[\[|<\w+ [^>]+>|\[\^[^\]]+\]/m.test(text)
 
-export function Writer({ doc, docs, done, dirty }: Props) {
-  const [source, setSource] = useState(specialSyntax(doc.text))
-  const [text, setText] = useState(doc.text)
+type Mode = 'visual' | 'markdown' | 'profile'
+export function Writer({ doc, docs, done, dirty, showProfile }: Props) {
+  const game = doc.kind === 'games'
+  const [original] = useState(() => readGame(game ? doc.text : ''))
+  const [mode, setMode] = useState<Mode>(() =>
+    original.issue ? 'markdown' : showProfile && game ? 'profile' : specialSyntax(doc.text) ? 'markdown' : 'visual',
+  )
+  const source = mode === 'markdown'
+  const [fields, setFields] = useState(() => fieldsOf(original))
+  // 可视化编辑器只编辑正文。切到源码或保存时才将两个部分拼回同一份 Markdown。
+  const [body, setBody] = useState(game && !source ? original.body : doc.text)
+  const gameplay = parseTags(fields.tags)
+  const invalidTag = !source && !gameplay.every(validTag)
+  const canAttach = /^# +[^\n]+/.test(body)
+  const text = game && !source && canAttach
+    ? writeGame(body, { ...fields, gameplay }) : body
+  const problem = !game ? '' : !canAttach ? '请在第一行保留 # 游戏名。若误删标题，可按 Ctrl+Z 撤销。'
+    : invalidTag ? '每个玩法标签最多 30 字，请用顿号分隔，不要加入 Markdown 标记。'
+    : source ? readGame(text).issue : ''
   const [base, setBase] = useState(doc)
   const [conflict, setConflict] = useState<RecordDoc>()
   const [message, setMessage] = useState('')
@@ -63,7 +82,7 @@ export function Writer({ doc, docs, done, dirty }: Props) {
   const file = useRef<HTMLInputElement>(null)
   const pending = useRef(new Map<string, Pending>())
   const now = useRef<Editor | null>(null)
-  const changed = text !== doc.text
+  const changed = text !== doc.text || invalidTag
   useEffect(() => {
     dirty(changed)
     return () => dirty(false)
@@ -114,7 +133,7 @@ export function Writer({ doc, docs, done, dirty }: Props) {
         },
       }),
     ],
-    content: source ? '' : doc.text,
+    content: source || specialSyntax(body) ? '' : body,
     contentType: 'markdown',
     editorProps: {
       attributes: {
@@ -139,13 +158,13 @@ export function Writer({ doc, docs, done, dirty }: Props) {
         return true
       },
     },
-    onUpdate: ({ editor }) => setText(editor.getMarkdown() + '\n'),
+    onUpdate: ({ editor }) => setBody(editor.getMarkdown() + '\n'),
     onSelectionUpdate: () => redraw((n) => n + 1),
   })
   now.current = editor
 
   async function save() {
-    if (!editor || busy || conflict) return
+    if (!editor || busy || conflict || problem) return
     setBusy(true)
     setMessage('')
     editor.setEditable(false, false)
@@ -163,7 +182,8 @@ export function Writer({ doc, docs, done, dirty }: Props) {
         const other = next?.docs.find((d) => d.id === doc.id)
         if (other && other.rev !== base.rev) {
           setConflict(other)
-          setSource(true)
+          setBody(text)
+          setMode('markdown')
         }
       }
     } finally {
@@ -183,16 +203,19 @@ export function Writer({ doc, docs, done, dirty }: Props) {
   })
 
   if (!editor) return null
-  function switchMode() {
-    if (source) {
-      if (specialSyntax(text)) {
-        setMessage('检测到扩展语法，为保留原文，请在 Markdown 模式编辑。')
-        return
-      }
-      editor!.commands.setContent(text, { contentType: 'markdown', emitUpdate: false })
+  function switchMode(next: Mode) {
+    if (!editor || next === mode) return
+    const data = game ? readGame(text) : null
+    const plain = data?.body ?? text
+    if (next === 'visual' && specialSyntax(plain)) {
+      setMessage('检测到扩展语法，为保留原文，请在 Markdown 模式编辑。')
+      return
     }
+    if (source && data) setFields(fieldsOf(data))
+    if (next === 'visual') editor.commands.setContent(plain, { contentType: 'markdown', emitUpdate: false })
+    setBody(next === 'markdown' ? text : plain)
     setLink(null)
-    setSource(!source)
+    setMode(next)
     setMessage('')
   }
   const tools: [string, LucideIcon, () => unknown, boolean?][] = [
@@ -259,19 +282,19 @@ export function Writer({ doc, docs, done, dirty }: Props) {
     setLink(null)
   }
   return (
-    <section className="writer">
+    <section className={'writer' + (game ? ' game-writer' : '')}>
       <div className="edit-head">
         <div className="mode">
-          <button
-            className={!source ? 'on' : ''}
-            disabled={busy || !source || !!conflict}
-            onClick={switchMode}
-          >
-            可视化
-          </button>
-          <button className={source ? 'on' : ''} disabled={busy || source} onClick={switchMode}>
-            Markdown
-          </button>
+          {(['visual', 'markdown', 'profile'] as const).map((tab) => {
+            if (!game && tab === 'profile') return null
+            return (
+              <button key={tab} className={mode === tab ? 'on' : ''} aria-pressed={mode === tab}
+                disabled={busy || mode === tab || !!conflict || !!problem}
+                onClick={() => switchMode(tab)}>
+                {tab === 'visual' ? '可视化' : tab === 'markdown' ? 'Markdown' : '分类与评分'}
+              </button>
+            )
+          })}
         </div>
         <div className="actions">
           <span className="status">{changed ? '未保存' : ''}</span>
@@ -284,13 +307,13 @@ export function Writer({ doc, docs, done, dirty }: Props) {
           >
             取消
           </button>
-          <button className="primary" disabled={busy || !!conflict} onClick={save} title="Ctrl + S">
+          <button className="primary" disabled={busy || !!conflict || !!problem} onClick={save} title="Ctrl + S">
             <Check size={16} />
             {busy ? '保存中' : '保存'}
           </button>
         </div>
       </div>
-      {!source && (
+      {mode === 'visual' && (
         <div className="tools">
           {tools.map(([name, Icon, act, active]) => (
             <button
@@ -319,7 +342,7 @@ export function Writer({ doc, docs, done, dirty }: Props) {
           />
         </div>
       )}
-      {link !== null && !source && (
+      {link !== null && mode === 'visual' && (
         <div className="inline">
           <select
             aria-label="选择条目"
@@ -362,7 +385,7 @@ export function Writer({ doc, docs, done, dirty }: Props) {
           </button>
         </div>
       )}
-      {image && !source && (
+      {image && mode === 'visual' && (
         <div className="inline">
           <span>图注</span>
           <input
@@ -378,9 +401,9 @@ export function Writer({ doc, docs, done, dirty }: Props) {
           </button>
         </div>
       )}
-      {message && (
+      {(problem || message) && (
         <div role="alert" className="notice">
-          {message}
+          {problem || message}
         </div>
       )}
       {conflict && (
@@ -401,12 +424,15 @@ export function Writer({ doc, docs, done, dirty }: Props) {
         </div>
       )}
       <div className="editor-area">
-        {source ? (
+        {mode === 'profile' ? (
+          <GameForm title={body.split('\n')[0].replace(/^# +/, '')} fields={fields}
+            onChange={setFields} docs={docs} busy={busy} />
+        ) : source ? (
           <textarea
             className="source"
             aria-label="Markdown 源文"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => setBody(e.target.value)}
             readOnly={busy}
             spellCheck={false}
           />
